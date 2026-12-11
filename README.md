@@ -1,8 +1,8 @@
 # Checkout
 
-The Cloudflare Worker first checks the visitor country against `ALLOWED_COUNTRIES`. Allowed visitors then receive HTTP 200 with a white loading screen. The browser starts the three server-side API lookups and loads the self-hosted FPScanner bundle concurrently. A separate request sends the collected signals to the Worker, which validates the signal schema and reruns all 21 FPScanner detection rules. Only after both checks pass does the Worker invoke the existing checkout handler and return its original HTML with HTTP 200. The browser installs that HTML and its existing script runs unchanged.
+The Cloudflare Worker first checks the visitor country against `ALLOWED_COUNTRIES`. Allowed visitors then receive HTTP 200 with a white loading screen. The browser starts the three server-side API lookups and loads the self-hosted FPScanner bundle concurrently. A separate request sends the collected signals to the Worker, which validates the signal schema and recomputes the five FPScanner automation rules used in the access decision. Only after both checks pass does the Worker invoke the existing checkout handler and return its original HTML with HTTP 200. The browser installs that HTML and its existing script runs unchanged.
 
-The original redirect template, five-minute delay (`300000`), manual link, AES-GCM decryption, fallback URL and robots response are unchanged. No checkout HTML, decrypted payment URL, manual payment link, payment iframe or payment resource is sent before approval.
+The redirect uses a 2.5-second delay (`2500`) with a matching progress animation; the manual link, AES-GCM decryption, fallback URL and robots response are unchanged. No checkout HTML, decrypted payment URL, manual payment link, payment iframe or payment resource is sent before approval.
 
 The Worker entry point uses an ES module default export with a `fetch(request)` handler, so it supports Cloudflare's Versions Upload API as well as normal deployments. It does not register a Service Worker `fetch` event listener.
 
@@ -49,7 +49,7 @@ References: [Udger live v4 example](https://udger.com/api_try/apiv4.php), [Udger
 
 ## FPScanner
 
-The vendored client and server rules are built from [FPScanner](https://github.com/antoinevastel/fpscanner) revision `4255cfd8a23fef5ea714147518d8c6ae1e5426d3` (package version 1.0.8). The browser sends raw signals over HTTPS with `encrypt: false`; no client-side API secret or XOR encryption is relied on for authorization. Each client detection must be present with `detected === false`, and its server recomputation must also return `false`, corresponding to the demo's `OK` state. The summary flag and severity never override an individual failure.
+The vendored client and server rules are built from [FPScanner](https://github.com/antoinevastel/fpscanner) revision `4255cfd8a23fef5ea714147518d8c6ae1e5426d3` (package version 1.0.8). The browser sends raw signals over HTTPS with `encrypt: false`; no client-side API secret or XOR encryption is relied on for authorization. The complete 21-rule client library is unchanged. Only `hasWebdriver`, `hasSeleniumProperty`, `hasPlaywright`, `hasWebdriverIframe`, and `hasWebdriverWorker` participate in the fingerprint decision. Each of these five requires a client `detected === false` and a false server recomputation. The other 16 results are informational and do not participate in the decision. The summary flag and severity never override a decision-rule failure.
 
 | Requested check | FPScanner rule |
 | --- | --- |
@@ -75,13 +75,13 @@ The vendored client and server rules are built from [FPScanner](https://github.c
 | GPU mismatch | `hasGPUMismatch` |
 | Platform mismatch | `hasPlatformMismatch` |
 
-Collection failures (`ERROR`, `INIT`, `SKIPPED`) in required inputs are rejected. Legitimately unsupported features represented by FPScanner's `NA` sentinel retain the library's semantics, such as device memory outside Chromium and `webdriver` being absent from WorkerNavigator. Missing properties are not accepted in place of explicit unsupported values.
+Collection failures (`ERROR`, `INIT`, `SKIPPED`) in decision-rule inputs are rejected; unavailable monitoring-only inputs do not affect server fingerprint acceptance. Legitimately unsupported features represented by FPScanner's `NA` sentinel retain the library's semantics, such as device memory outside Chromium and `webdriver` being absent from WorkerNavigator. Missing properties are not accepted in place of explicit unsupported values.
 
 Two collector fixes are applied reproducibly during bundling: the upstream worker collector omitted `webdriver` despite having a detection rule, so it now collects it explicitly; a null WebGPU adapter now yields `NA` instead of leaving uninitialized `INIT` values. Detection rules are unmodified. The MIT license is retained in `vendor/FPScanner-LICENSE.txt`; generated code contains no added comments. No CDN or package fetch is needed at runtime.
 
 ## Validation and rebuilding
 
-Run `npm test` with Node.js 22.12+ or 24. Tests cover every required check, schema failures, parallel execution, invalid/expired/tampered proofs, request binding, provider failures, loading-page behavior, and byte-level preservation of the original redirect code.
+Run `npm test` with Node.js 22.12+ or 24. Tests cover all 21 detector signals and the five-rule decision policy, required schema failures, parallel execution, invalid/expired/tampered proofs, request binding, provider failures, loading-page behavior, and preservation of the original redirect code except the delay and progress animation.
 
 Vendored files are committed and ready for Wrangler to bundle. To rebuild them, run `npm ci` followed by `npm run build:fpscanner`; this fetches the exact upstream revision and uses pinned esbuild. Validate the Worker bundle with `npx wrangler deploy --dry-run`.
 
@@ -91,4 +91,4 @@ The test suite uses synthetic browser signals and mocked provider responses. It 
 
 HMAC-SHA-256 proofs are bound to a short-lived challenge, the visitor IP, User-Agent and exact original payment URL. API and scanner proofs are separate and cannot substitute for one another. Their signing key is derived from the three server-only API keys, independently of the pre-existing payment-link encryption key. Cross-origin POSTs and oversized bodies are rejected, and responses are not cached.
 
-Proofs expire after 60 seconds; this stateless implementation does not provide single-use replay tracking within that window. Browser signals remain client-controlled: server recomputation rejects contradictory or missing submissions, but cannot make a malicious browser's invented signals trustworthy. This gate protects access through this Worker; it cannot revoke a Stripe URL already known to someone. The requested strict rules also reject real users who trigger a heuristic, including UTC timezone and SwiftShader.
+Proofs expire after 60 seconds; this stateless implementation does not provide single-use replay tracking within that window. Browser signals remain client-controlled: server recomputation rejects contradictory or missing submissions, but cannot make a malicious browser's invented signals trustworthy. This gate protects access through this Worker; it cannot revoke a Stripe URL already known to someone. Automation indicators are not proof of fraud and may also be triggered by legitimate automated tools; legitimate payment-provider verification must not be obstructed.

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
 import { protectCheckout } from '../security/gate.js';
-import { cleanTalkPasses, ipSecurityPasses, udgerPasses, fingerprintPasses, SECURITY_FLAGS } from '../security/policy.js';
+import { cleanTalkPasses, ipSecurityPasses, udgerPasses, fingerprintPasses, SECURITY_FLAGS, DECISION_RULES } from '../security/policy.js';
 import { detectionRules } from '../vendor/fpscanner-rules.js';
 import { browserSource } from '../vendor/fpscanner-browser.js';
 import checkoutWorker from '../index.js';
@@ -164,13 +164,14 @@ test('Udger uses exact case-sensitive v4 nested codes', () => {
   }
 });
 
-test('all 21 client results are required and server recomputes every detector', () => {
+test('all 21 detectors remain available but exactly five decide fingerprint acceptance', () => {
   assert.equal(detectionRules.length, 21);
+  assert.deepEqual(DECISION_RULES, ['hasWebdriver', 'hasSeleniumProperty', 'hasPlaywright', 'hasWebdriverIframe', 'hasWebdriverWorker']);
   assert.equal(fingerprintPasses(fingerprint(), ua), true);
   for (const [key] of detectionRules) for (const value of [undefined, { detected: true }, { detected: 'false' }]) {
     const fp = fingerprint();
     fp.fastBotDetectionDetails[key] = value;
-    assert.equal(fingerprintPasses(fp, ua), false, key);
+    assert.equal(fingerprintPasses(fp, ua), !DECISION_RULES.includes(key), key);
   }
   const mutations = [
     s => { s.device.screenResolution.width = 800; s.device.screenResolution.height = 600; },
@@ -184,27 +185,39 @@ test('all 21 client results are required and server recomputes every detector', 
     s => { s.graphics.webgpu.vendor = 'apple'; }, s => { s.browser.highEntropyValues.platform = 'Mac'; }
   ];
   assert.equal(mutations.length, 21);
-  for (const mutate of mutations) {
+  for (const [i, mutate] of mutations.entries()) {
     const fp = fingerprint();
     mutate(fp.signals);
-    assert.equal(fingerprintPasses(fp, ua), false);
+    const [key, detector] = detectionRules[i];
+    assert.equal(detector(fp), true, key);
+    assert.equal(fingerprintPasses(fp, ua), !DECISION_RULES.includes(key), key);
   }
 });
 
-test('missing, malformed, skipped and failed signals cannot pass as OK', () => {
+test('missing decision signals fail closed; unavailable monitoring-only signals do not block', () => {
   for (const value of [undefined, null, 'ERROR', 'INIT', 'SKIPPED', {}]) {
     const fp = fingerprint();
     fp.signals.contexts.webWorker = value;
     assert.equal(fingerprintPasses(fp, ua), false);
-    const other = fingerprint();
-    other.signals.automation.cdp = value;
-    assert.equal(fingerprintPasses(other, ua), false);
+    for (const key of ['webdriver', 'selenium', 'playwright']) {
+      const other = fingerprint();
+      other.signals.automation[key] = value;
+      assert.equal(fingerprintPasses(other, ua), false, key);
+    }
+    const monitoring = fingerprint();
+    monitoring.signals.automation.cdp = value;
+    monitoring.signals.device = value;
+    monitoring.signals.graphics = value;
+    monitoring.signals.locale = value;
+    assert.equal(fingerprintPasses(monitoring, ua), true);
   }
   const fp = fingerprint();
   fp.signals.device.memory = 'NA';
   fp.signals.graphics.webgpu.vendor = 'NA';
   fp.signals.browser.highEntropyValues.platform = 'NA';
   assert.equal(fingerprintPasses(fp, ua), true);
+  fp.signals.browser.userAgent = 'Other browser';
+  assert.equal(fingerprintPasses(fp, ua), false);
 });
 
 test('initial 200 is only a white spinner with no checkout page, URL or secrets', async () => {
@@ -383,13 +396,14 @@ test('browser loading timeout and script failure both deny without installing ch
   }
 });
 
-test('original redirect template, handler, crypto and robots remain byte-for-byte unchanged', async () => {
+test('redirect delay is 2500ms; other original template, handler, crypto and robots remain unchanged', async () => {
   const current = await readFile(new URL('../index.js', import.meta.url), 'utf8');
   const section = text => text.slice(text.indexOf('const REDIRECT_PAGE_TEMPLATE'), text.indexOf('export default {'));
   const hash = text => createHash('sha256').update(text).digest('hex');
-  assert.equal(hash(section(current)), 'e7db8ed4624b26b8584e64d34840ab7065e7690ac766b4a36c64a3161e6cbda2');
+  assert.equal(hash(section(current).replace('var redirectDelay = 2500;', 'var redirectDelay = 300000;').replace('animation: progress 2.5s ease-out forwards;', 'animation: progress 2s ease-out;')), 'e7db8ed4624b26b8584e64d34840ab7065e7690ac766b4a36c64a3161e6cbda2');
   assert.equal(hash(current.slice(current.indexOf('async function handleRequest'))), 'd8578d83813027f987cea41ddd47c71e53223b9eaf82800dd5409459d7d96a0b');
-  assert.match(current, /var redirectDelay = 300000/);
+  assert.match(current, /var redirectDelay = 2500;/);
+  assert.match(current, /animation: progress 2\.5s ease-out forwards;/);
 });
 
 test('vendored FPScanner loads and worker includes an actual webdriver collector', () => {
