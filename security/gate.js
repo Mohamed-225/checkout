@@ -1,8 +1,21 @@
 import { browserGateSource } from './browser.js';
+import { checkoutNoticePage } from './notice.js';
 import { browserSource } from '../vendor/fpscanner-browser.js';
 import { cleanTalkPasses, ipSecurityPasses, udgerPasses, fingerprintPasses } from './policy.js';
 
 const PREFIX = '/__checkout_security/';
+const LINK_UNAVAILABLE_PATH = PREFIX + 'link-unavailable';
+const VERIFICATION_FAILED_PATH = PREFIX + 'verification-failed';
+const CHECKOUT_NOTICES = {
+  [LINK_UNAVAILABLE_PATH]: {
+    title: 'Checkout link unavailable',
+    message: 'We couldn’t open this checkout link. Please contact support for help accessing checkout.'
+  },
+  [VERIFICATION_FAILED_PATH]: {
+    title: 'Checkout verification unsuccessful',
+    message: 'We couldn’t confirm that this request meets our checkout security requirements. Please contact support for help completing your purchase.'
+  }
+};
 const TTL = 60000;
 const API_TIMEOUT = 12000;
 const MAX_BODY = 65536;
@@ -20,9 +33,9 @@ function response(body, type = 'application/json', status = 200) {
   } });
 }
 
-function deny(config) {
+function deny(location) {
   return new Response(null, { status: 303, headers: {
-    'Location': config.fallbackUrl,
+    'Location': location,
     'Cache-Control': 'no-cache, no-store'
   } });
 }
@@ -110,27 +123,33 @@ async function checkProviders(request, config, ip) {
 }
 
 
-function loadingPage(challenge, config) {
+function loadingPage(challenge) {
   const safe = value => JSON.stringify(value).replace(/</g, '\\u003c');
-  const fallback = config.fallbackUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light only"><title>Loading</title><style>html,body{margin:0;min-height:100%;background:#fff}body{min-height:100vh;display:grid;place-items:center}.spinner{width:42px;height:42px;border:4px solid #eee;border-top-color:#666;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style><noscript><meta http-equiv="refresh" content="0;url=' + fallback + '"></noscript></head><body><div class="spinner" role="status" aria-label="Loading"></div><script>(' + browserGateSource + ')(' + safe(challenge) + ',' + safe(config.fallbackUrl) + ',' + safe(PREFIX) + ');</script></body></html>';
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light only"><title>Loading</title><style>html,body{margin:0;min-height:100%;background:#fff}body{min-height:100vh;display:grid;place-items:center}.spinner{width:42px;height:42px;border:4px solid #eee;border-top-color:#666;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style><noscript><meta http-equiv="refresh" content="0;url=' + LINK_UNAVAILABLE_PATH + '"></noscript></head><body><div class="spinner" role="status" aria-label="Loading"></div><script>(' + browserGateSource + ')(' + safe(challenge) + ',' + safe(VERIFICATION_FAILED_PATH) + ',' + safe(PREFIX) + ');</script></body></html>';
 }
 
 export async function protectCheckout(request, config, checkoutHandler) {
   const url = new URL(request.url);
   if (url.pathname === '/robots.txt') return checkoutHandler(request);
+  const notice = CHECKOUT_NOTICES[url.pathname];
+  if (notice && (request.method === 'GET' || request.method === 'HEAD')) {
+    const homeUrl = url.pathname === VERIFICATION_FAILED_PATH ? config.fallbackUrl : null;
+    const html = request.method === 'HEAD' ? null : checkoutNoticePage(notice, homeUrl);
+    return response(html, 'text/html', 403);
+  }
   const country = request.cf?.country;
-  if (typeof country !== 'string' || !/^[A-Z]{2}$/.test(country) || !Array.isArray(config.allowedCountries) || !config.allowedCountries.includes(country)) return deny(config);
+  if (typeof country !== 'string' || !/^[A-Z]{2}$/.test(country) || !Array.isArray(config.allowedCountries) || !config.allowedCountries.includes(country)) return deny(LINK_UNAVAILABLE_PATH);
   if (url.pathname === PREFIX + 'fpscanner.js' && request.method === 'GET') return response(browserSource, 'application/javascript');
+  const isSecurityRoute = url.pathname.startsWith(PREFIX);
   try {
     const ip = request.headers.get('CF-Connecting-IP');
     const userAgent = request.headers.get('User-Agent');
     if (!ip || !userAgent || request.url.length > 8000) throw new Error('Identity');
-    if (!url.pathname.startsWith(PREFIX)) {
+    if (!isSecurityRoute) {
       if (request.method !== 'GET' || url.protocol !== 'https:') throw new Error('Method');
       const challenge = await sign({ kind: 'challenge', url: request.url, ip, userAgent,
         nonce: crypto.randomUUID(), expires: Date.now() + TTL }, config);
-      return response(loadingPage(challenge, config), 'text/html');
+      return response(loadingPage(challenge), 'text/html');
     }
     if (request.method !== 'POST' || request.headers.get('Origin') !== url.origin) throw new Error('Origin');
     const body = await readJson(request);
@@ -150,6 +169,6 @@ export async function protectCheckout(request, config, checkoutHandler) {
     }
     throw new Error('Route');
   } catch {
-    return deny(config);
+    return deny(isSecurityRoute ? VERIFICATION_FAILED_PATH : LINK_UNAVAILABLE_PATH);
   }
 }

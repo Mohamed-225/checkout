@@ -1,4 +1,4 @@
-export const browserGateSource = String.raw`function browserGate(challenge, fallbackUrl, prefix) {
+export const browserGateSource = String.raw`function browserGate(challenge, verificationFailedPath, prefix) {
   const controller = new AbortController();
   const timer = setTimeout(fail, 25000);
   let failed = false;
@@ -7,7 +7,7 @@ export const browserGateSource = String.raw`function browserGate(challenge, fall
     failed = true;
     clearTimeout(timer);
     controller.abort();
-    window.location.replace(fallbackUrl);
+    window.location.replace(verificationFailedPath);
   }
   async function post(path, data) {
     const result = await fetch(prefix + path, {

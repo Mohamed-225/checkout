@@ -14,6 +14,9 @@ const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const origin = 'https://checkout.example';
 const config = { allowedCountries: ['GB', 'FR', 'MA', 'US'], cleantalkKey: 'test-clean', ipgeolocationKey: 'test-ip', udgerKey: 'test-udger', fallbackUrl: 'https://lovbook.net' };
 const prefix = '/__checkout_security/';
+const linkUnavailablePath = prefix + 'link-unavailable';
+const verificationFailedPath = prefix + 'verification-failed';
+const supportUrl = 'https://checkout-help.lovbook.net/';
 const baseHeaders = { 'CF-Connecting-IP': ip, 'User-Agent': ua };
 const makeRequest = (url = origin + '/?id=encrypted', init = {}) => {
   const { cf = { country: 'GB' }, ...options } = init;
@@ -100,7 +103,7 @@ test('country denial precedes loading, scanner assets, API calls and checkout on
       });
       const result = await protectCheckout(request, config, () => assert.fail('Premature checkout'));
       assert.equal(result.status, 303);
-      assert.equal(result.headers.get('location'), config.fallbackUrl);
+      assert.equal(result.headers.get('location'), linkUnavailablePath);
       assert.equal(await result.text(), '');
     }
   }
@@ -224,7 +227,41 @@ test('initial 200 is only a white spinner with no checkout page, URL or secrets'
   const { html } = await start();
   assert.match(html, /background:#fff/);
   assert.match(html, /class="spinner"/);
+  assert.ok(html.includes('content="0;url=' + linkUnavailablePath + '"'));
   for (const text of ['Continue now', 'redirectDelay', 'checkout.stripe.com', ...Object.values(config).filter(value => typeof value === 'string' && value.startsWith('test-'))]) assert.equal(html.includes(text), false);
+});
+
+test('both notice pages are accessible without running checks or exposing checkout', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected external request'));
+  const handler = t.mock.fn(() => assert.fail('Premature checkout'));
+  const earlyDenial = await protectCheckout(makeRequest(undefined, { cf: { country: 'DE' } }), config, handler);
+  const { challenge } = await start();
+  const failedVerification = await post('scan', { challenge, fingerprint: {} });
+
+  for (const [denial, path, heading] of [
+    [earlyDenial, linkUnavailablePath, 'Checkout link unavailable'],
+    [failedVerification, verificationFailedPath, 'Checkout verification unsuccessful']
+  ]) {
+    assert.equal(denial.status, 303);
+    assert.equal(denial.headers.get('location'), path);
+    const url = new URL(denial.headers.get('location'), origin);
+    const page = await protectCheckout(makeRequest(url, { cf: null }), config, handler);
+    assert.equal(page.status, 403);
+    assert.equal(page.headers.get('location'), null);
+    assert.match(page.headers.get('content-type'), /^text\/html/);
+    assert.match(page.headers.get('cache-control'), /no-store/);
+    const html = await page.text();
+    assert.ok(html.includes('<h1>' + heading + '</h1>'));
+    assert.ok(html.includes('href="' + supportUrl + '">Contact support</a>'));
+    assert.equal(html.includes('href="' + config.fallbackUrl + '"'), path === verificationFailedPath);
+    assert.doesNotMatch(html, /<script|encrypted|checkout\.stripe\.com/);
+
+    const head = await protectCheckout(makeRequest(url, { cf: null, method: 'HEAD' }), config, handler);
+    assert.equal(head.status, 403);
+    assert.equal(await head.text(), '');
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(handler.mock.callCount(), 0);
 });
 
 test('providers start in parallel and checkout is released only after both signed proofs', async t => {
@@ -272,12 +309,12 @@ test('provider errors and positive responses deny without checkout', async t => 
     const mock = t.mock.method(globalThis, 'fetch', fetcher);
     const result = await post('apis', { challenge });
     assert.equal(result.status, 303);
-    assert.equal(result.headers.get('location'), config.fallbackUrl);
+    assert.equal(result.headers.get('location'), verificationFailedPath);
     mock.mock.restore();
   }
 });
 
-test('provider timeout aborts pending lookups and returns the homepage fallback', async t => {
+test('provider timeout aborts pending lookups and redirects to the verification notice', async t => {
   const { challenge } = await start();
   let expire;
   let started = 0;
@@ -295,7 +332,9 @@ test('provider timeout aborts pending lookups and returns the homepage fallback'
   for (let i = 0; i < 100 && started < 3; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(started, 3);
   expire();
-  assert.equal((await result).status, 303);
+  const denied = await result;
+  assert.equal(denied.status, 303);
+  assert.equal(denied.headers.get('location'), verificationFailedPath);
 });
 
 test('forged, expired, cross-IP, cross-UA, cross-origin and cross-payment proofs fail', async t => {
@@ -370,7 +409,7 @@ test('browser redirects immediately on API failure without waiting for scanner',
     async fetch() { return new Response(null, { status: 303 }); }
   });
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(destination, config.fallbackUrl);
+  assert.equal(destination, verificationFailedPath);
   assert.equal(written, false);
 });
 
@@ -392,7 +431,7 @@ test('browser loading timeout and script failure both deny without installing ch
     if (reason === 'timeout') expire();
     else rejectScript(new Error('Script failed'));
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(destination, config.fallbackUrl);
+    assert.equal(destination, verificationFailedPath);
   }
 });
 
@@ -423,5 +462,5 @@ test('ES module default fetch export handles requests and retains the security g
   assert.equal(await asset.text(), browserSource);
   const denied = await checkoutWorker.fetch(makeRequest(origin + prefix + 'complete'));
   assert.equal(denied.status, 303);
-  assert.equal(denied.headers.get('location'), config.fallbackUrl);
+  assert.equal(denied.headers.get('location'), verificationFailedPath);
 });

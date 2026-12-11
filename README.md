@@ -24,7 +24,7 @@ Country comes from [Cloudflare’s `request.cf.country` metadata](https://develo
 
 Use a CleanTalk Blacklist API key with `spam_check`, an IPGeolocation subscription exposing all eleven security flags, and an Udger Cloud Parser v4 access key. The keys are used only by the Worker and are never embedded in the browser bundle or HTML. Keep filled-in keys out of public commits. No new Cloudflare bindings or database are required. Keep this Worker on HTTPS behind Cloudflare, which supplies the visitor IP through `CF-Connecting-IP`.
 
-Missing keys, provider errors, non-2xx responses, malformed/missing required results, invalid browser signals and timeouts deny access. Server API requests time out after 12 seconds; the loading screen times out after 25 seconds. Failure uses the existing homepage destination and HTTP 303 on the Worker; the loading screen immediately uses `window.location.replace` for that destination without waiting for the other checks.
+Missing keys, provider errors, non-2xx responses, malformed/missing required results, invalid browser signals and timeouts deny access. Server API requests time out after 12 seconds; the loading screen times out after 25 seconds. The Worker redirects early denials to the checkout link notice with HTTP 303. Failures during verification lead to the verification notice, and the loading screen navigates there as soon as a check fails. Both pages link to checkout support. The verification notice also links to the Lovbook homepage.
 
 ## Provider contracts
 
