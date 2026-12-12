@@ -264,6 +264,29 @@ test('both notice pages are accessible without running checks or exposing checko
   assert.equal(handler.mock.callCount(), 0);
 });
 
+function stripePage(manual, automatic = manual) {
+  return `<a class="manual-link" href="${manual}">Continue now</a>\n  var redirectUrl = ${JSON.stringify(automatic)};`;
+}
+
+test('both checkout destinations must use HTTPS on Stripe after verification', async t => {
+  t.mock.method(globalThis, 'fetch', providerFetch());
+  const { challenge } = await start();
+  const { proof: apiProof } = await (await post('apis', { challenge })).json();
+  const { proof: scanProof } = await (await post('scan', { challenge, fingerprint: fingerprint() })).json();
+  const complete = html => post('complete', { challenge, apiProof, scanProof }, () => new Response(html));
+  const good = 'https://buy.stripe.com/pay';
+  for (const url of [good, 'https://stripe.com/', 'https://a.b.STRIPE.com/pay']) {
+    assert.equal((await complete(stripePage(url))).status, 200);
+  }
+  for (const bad of ['https://evilstripe.com/', 'https://stripe.com.example.org/', 'https://stripe.com@other.example/', 'http://stripe.com/', 'bad', config.fallbackUrl]) {
+    for (const html of [stripePage(good, bad), stripePage(bad, good), '']) {
+      const result = await complete(html);
+      assert.equal(result.status, 303);
+      assert.equal(result.headers.get('location'), verificationFailedPath);
+    }
+  }
+});
+
 test('providers start in parallel and checkout is released only after both signed proofs', async t => {
   const { challenge } = await start();
   const pending = [];
@@ -283,16 +306,17 @@ test('providers start in parallel and checkout is released only after both signe
   const apis = await apiTask;
   assert.equal(apis.status, 200);
   const apiProof = (await apis.json()).proof;
+  const checkoutHtml = stripePage('https://checkout.stripe.com/c/pay/test');
   let checkoutCalls = 0;
   const result = await post('complete', { challenge, apiProof, scanProof }, request => {
     checkoutCalls++;
     assert.equal(request.url, origin + '/?id=encrypted');
     assert.equal(request.method, 'GET');
-    return new Response('Original checkout HTML', { status: 200 });
+    return new Response(checkoutHtml, { status: 200 });
   });
   assert.equal(checkoutCalls, 1);
   assert.equal(result.status, 200);
-  assert.equal(await result.text(), 'Original checkout HTML');
+  assert.equal(await result.text(), checkoutHtml);
 });
 
 test('provider errors and positive responses deny without checkout', async t => {

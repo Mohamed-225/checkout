@@ -128,6 +128,20 @@ function loadingPage(challenge) {
   return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow"><meta name="color-scheme" content="light only"><title>Loading</title><style>html,body{margin:0;min-height:100%;background:#fff}body{min-height:100vh;display:grid;place-items:center}.spinner{width:42px;height:42px;border:4px solid #eee;border-top-color:#666;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style><noscript><meta http-equiv="refresh" content="0;url=' + LINK_UNAVAILABLE_PATH + '"></noscript></head><body><div class="spinner" role="status" aria-label="Loading"></div><script>(' + browserGateSource + ')(' + safe(challenge) + ',' + safe(VERIFICATION_FAILED_PATH) + ',' + safe(PREFIX) + ');</script></body></html>';
 }
 
+function isStripeDestination(value) {
+  const { protocol, hostname } = new URL(value);
+  return protocol === 'https:' && (hostname === 'stripe.com' || hostname.endsWith('.stripe.com'));
+}
+
+// Check both destinations after decryption, before releasing any checkout HTML.
+// Missing or malformed targets fail through the same gate as invalid proofs.
+function hasStripeDestinations(html) {
+  const manual = html.match(/<a class="manual-link" href="([^"]+)">/);
+  const automatic = html.match(/^ +var redirectUrl = (.+);$/m);
+  return manual && automatic && isStripeDestination(manual[1]) &&
+    isStripeDestination(JSON.parse(automatic[1]));
+}
+
 export async function protectCheckout(request, config, checkoutHandler) {
   const url = new URL(request.url);
   if (url.pathname === '/robots.txt') return checkoutHandler(request);
@@ -165,7 +179,11 @@ export async function protectCheckout(request, config, checkoutHandler) {
     if (stage === 'complete') {
       const [apiProof, scanProof] = await Promise.all([verify(body.apiProof, config), verify(body.scanProof, config)]);
       if (apiProof.kind !== 'apis' || scanProof.kind !== 'scan' || apiProof.challenge !== body.challenge || scanProof.challenge !== body.challenge) throw new Error('Proof');
-      return checkoutHandler(new Request(challenge.url, { method: 'GET', headers: request.headers }));
+      const checkout = await checkoutHandler(new Request(challenge.url, { method: 'GET', headers: request.headers }));
+      if (!new URL(challenge.url).searchParams.get('id')) return checkout;
+      const html = await checkout.text();
+      if (!checkout.ok || !hasStripeDestinations(html)) return deny(VERIFICATION_FAILED_PATH);
+      return new Response(html, checkout);
     }
     throw new Error('Route');
   } catch {
