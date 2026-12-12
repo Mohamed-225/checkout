@@ -2,9 +2,9 @@ import { protectCheckout } from './security/gate.js';
 
 const ALLOWED_COUNTRIES = ['GB', 'FR', 'MA', 'US'];
 
-const CLEANTALK_API_KEY = '';
-const IPGEOLOCATION_API_KEY = '';
-const UDGER_API_KEY = '';
+const CLEANTALK_API_KEY = 'sarara7umyvydaz';
+const IPGEOLOCATION_API_KEY = '78ff186ec9b24d8f9b9f2043c85561c3';
+const UDGER_API_KEY = 'cbd41116d88c0a4d340cd143bd53fd4e';
 
 // ============================================================================
 // Configuration
